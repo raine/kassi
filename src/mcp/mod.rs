@@ -21,10 +21,10 @@ use serde_json::{Value, json};
 
 use crate::api::Api;
 use tools::{
-    AddItemsArgs, AddProductsArgs, CreateListArgs, DeleteListArgs, DuplicateListArgs,
+    AddItemsArgs, AddProductsArgs, BlinkArgs, CreateListArgs, DeleteListArgs, DuplicateListArgs,
     GetProductArgs, JoinListArgs, ListArgs, PurchaseHistoryArgs, RecommendationsArgs,
     RemoveItemsArgs, RouteMapArgs, SearchProductsArgs, SearchStoresArgs, SetItemProductArgs,
-    StoreArgs, UpdateItemsArgs, UpdateListArgs,
+    StoreArgs, StoreGuideArgs, UpdateItemsArgs, UpdateListArgs,
 };
 pub use tools::{GetListArgs, Tools};
 
@@ -67,6 +67,36 @@ fn route_map_tool_meta() -> MetaObject {
         "openai/toolInvocation/invoking": "Piirretään reittiä…",
         "openai/toolInvocation/invoked": "Reitti piirretty",
     }))
+}
+
+/// The view ChatGPT shows show_store_guide results in.
+const STORE_GUIDE_URI: &str = "ui://kassi/store-guide.html";
+const STORE_GUIDE_HTML: &str = include_str!("store-guide.html");
+
+fn store_guide_tool_meta() -> MetaObject {
+    meta(json!({
+        "openai/outputTemplate": STORE_GUIDE_URI,
+        "openai/widgetAccessible": true,
+        "openai/toolInvocation/invoking": "Avataan kauppaopasta…",
+        "openai/toolInvocation/invoked": "Kauppaopas auki",
+    }))
+}
+
+/// Tools the guide view calls itself through `window.openai.callTool`.
+fn widget_callable_meta() -> MetaObject {
+    meta(json!({ "openai/widgetAccessible": true }))
+}
+
+/// Content Security Policy for views: product photos come from S-ryhmä's
+/// image CDN.
+fn view_resource_meta() -> Value {
+    json!({
+        "openai/widgetCSP": {
+            "connect_domains": [],
+            "resource_domains": ["https://cdn.s-cloud.fi"],
+        },
+        "ui": { "csp": { "connectDomains": [], "resourceDomains": ["https://cdn.s-cloud.fi"] } },
+    })
 }
 
 fn meta(value: Value) -> MetaObject {
@@ -112,6 +142,44 @@ impl Server {
             }
             Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]),
         })
+    }
+
+    #[tool(
+        description = "Open an interactive in-store guide for a list: one product at a time in walking order, with its photo, price, and shelf, the store map with the current stop, and buttons to blink the product's electronic shelf label and check it off. Use it when the user is in the store and wants to be guided, or asks to find products in the store. The list needs a store.",
+        annotations(read_only_hint = true, open_world_hint = false),
+        meta = store_guide_tool_meta()
+    )]
+    async fn show_store_guide(
+        &self,
+        Parameters(args): Parameters<StoreGuideArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(match self.tools.store_guide(args).await {
+            Ok(guide) => {
+                let mut result =
+                    CallToolResult::success(vec![ContentBlock::text(guide.summary.to_string())]);
+                result.structured_content = Some(guide.summary);
+                result.meta = Some(meta(json!({ "kassi/svg": guide.svg })));
+                result
+            }
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]),
+        })
+    }
+
+    #[tool(
+        description = "Make a product's electronic price tag blink on the shelf in the store, so the user can spot it. Only works in stores with electronic shelf labels and while the user is there; it has no effect elsewhere.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        meta = widget_callable_meta()
+    )]
+    async fn blink_price_tag(
+        &self,
+        Parameters(args): Parameters<BlinkArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        tool_result(self.tools.blink_price_tag(args).await)
     }
 
     // Lists
@@ -283,7 +351,8 @@ impl Server {
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = false
-        )
+        ),
+        meta = widget_callable_meta()
     )]
     async fn update_items(
         &self,
@@ -464,6 +533,12 @@ impl ServerHandler for Server {
             "name": "route-map",
             "title": "Store route map",
             "mimeType": VIEW_MIME_TYPE,
+        }, {
+            "uri": STORE_GUIDE_URI,
+            "name": "store-guide",
+            "title": "In-store guide",
+            "mimeType": VIEW_MIME_TYPE,
+            "_meta": view_resource_meta(),
         }]}))
         .map_err(|error| ErrorData::internal_error(error.to_string(), None))
     }
@@ -473,16 +548,21 @@ impl ServerHandler for Server {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        if request.uri != ROUTE_MAP_URI {
-            return Err(ErrorData::resource_not_found(
-                format!("no resource {}", request.uri),
-                None,
-            ));
-        }
+        let (html, resource_meta) = match request.uri.as_str() {
+            ROUTE_MAP_URI => (ROUTE_MAP_HTML, json!({})),
+            STORE_GUIDE_URI => (STORE_GUIDE_HTML, view_resource_meta()),
+            _ => {
+                return Err(ErrorData::resource_not_found(
+                    format!("no resource {}", request.uri),
+                    None,
+                ));
+            }
+        };
         let contents = serde_json::from_value(json!([{
-            "uri": ROUTE_MAP_URI,
+            "uri": request.uri,
             "mimeType": VIEW_MIME_TYPE,
-            "text": ROUTE_MAP_HTML,
+            "text": html,
+            "_meta": resource_meta,
         }]))
         .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
         Ok(ReadResourceResult::new(contents).into())

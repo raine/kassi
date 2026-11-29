@@ -280,7 +280,7 @@ impl StoreMap {
         for (i, stop) in route.stops.iter().enumerate() {
             let _ = write!(
                 svg,
-                r##"<circle cx="{x:.1}" cy="{y:.1}" r="2.4" fill="#e4002b" stroke="#ffffff" stroke-width="0.5"/><text x="{x:.1}" y="{ty:.1}" font-size="2.8" font-weight="bold" fill="#ffffff" text-anchor="middle">{n}</text>"##,
+                r##"<g class="stop" data-stop="{n}"><circle cx="{x:.1}" cy="{y:.1}" r="2.4" fill="#e4002b" stroke="#ffffff" stroke-width="0.5"/><text x="{x:.1}" y="{ty:.1}" font-size="2.8" font-weight="bold" fill="#ffffff" text-anchor="middle">{n}</text></g>"##,
                 x = stop.point.x,
                 y = stop.point.y,
                 ty = stop.point.y + 1.0,

@@ -674,6 +674,42 @@ impl Api {
         .await
     }
 
+    /// Whether the store has electronic shelf labels that can be blinked.
+    /// The shelf label operations are only open to the public API key.
+    pub async fn esl_is_enabled(&self, store_id: &str) -> Result<bool> {
+        let result: Value = self
+            .optional_field(
+                "query ($storeId: String!) { eslIsEnabled(storeId: $storeId) { isEnabled } }",
+                json!({ "storeId": store_id }),
+                "eslIsEnabled",
+                Access::Public,
+            )
+            .await?
+            .context("no eslIsEnabled result")?;
+        Ok(result["isEnabled"].as_bool().unwrap_or(false))
+    }
+
+    /// Makes the product's electronic shelf label blink in the store, as the
+    /// app's locate button does. Returns whether it worked and for how many
+    /// seconds the label blinks.
+    pub async fn esl_blink_label(&self, ean: &str, store_id: &str) -> Result<(bool, i64)> {
+        let result: Value = self
+            .optional_field(
+                "mutation ($ean: String!, $storeId: String!) {
+  eslBlinkLabel(ean: $ean, storeId: $storeId) { success durationSeconds }
+}",
+                json!({ "ean": ean, "storeId": store_id }),
+                "eslBlinkLabel",
+                Access::Public,
+            )
+            .await?
+            .context("no eslBlinkLabel result")?;
+        Ok((
+            result["success"].as_bool().unwrap_or(false),
+            result["durationSeconds"].as_i64().unwrap_or(0),
+        ))
+    }
+
     pub async fn store(&self, id: &str) -> Result<Value> {
         self.field(
             &format!(

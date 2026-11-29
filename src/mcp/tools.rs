@@ -276,6 +276,23 @@ pub struct RouteMap {
     pub svg: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreGuideArgs {
+    /// List id or name to guide through. May be omitted when the user has
+    /// only one list.
+    pub list: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlinkArgs {
+    /// Store id where the shelf label is.
+    pub store_id: String,
+    /// The product's EAN barcode.
+    pub ean: String,
+}
+
 /// A store's purchase history as the API returns it, with the ids of its
 /// products for quick lookups.
 struct History {
@@ -726,7 +743,10 @@ impl Tools {
                 .map(|item| item_view(item))
                 .unwrap_or_default();
             json!({
+                "id": view["id"],
                 "name": name,
+                "ean": view["ean"],
+                "image_url": view["image_url"],
                 "quantity": view["quantity"],
                 "unit": view["unit"],
                 "price_eur": view["price_eur"],
@@ -767,6 +787,44 @@ impl Tools {
             summary,
             svg: map.svg(&route),
         })
+    }
+
+    /// The list's route with what the in-store guide needs on top: the store
+    /// id and whether its shelf labels can be blinked.
+    pub async fn store_guide(&self, args: StoreGuideArgs) -> Result<RouteMap> {
+        let list = self.resolve(args.list.as_deref()).await?;
+        let Some(store_id) = list.store_id.clone() else {
+            bail!("the list has no store; set one with update_shopping_list");
+        };
+        let (guide, esl) = tokio::join!(
+            self.route_map(RouteMapArgs {
+                list: Some(list.id.clone()),
+                store_id: None,
+            }),
+            self.api.esl_is_enabled(&store_id),
+        );
+        let mut guide = guide?;
+        let esl = esl.unwrap_or_else(|error| {
+            tracing::warn!(%store_id, "eslIsEnabled failed: {error:#}");
+            false
+        });
+        guide.summary["store_id"] = json!(store_id);
+        guide.summary["shelf_labels_blink"] = json!(esl);
+        guide.summary["shown_to_user"] =
+            json!("An interactive in-store guide for this list is displayed in the chat.");
+        Ok(guide)
+    }
+
+    pub async fn blink_price_tag(&self, args: BlinkArgs) -> Result<Value> {
+        let store_id = required("store_id", &args.store_id)?;
+        let ean = required("ean", &args.ean)?;
+        let started = Instant::now();
+        let (success, seconds) = self.api.esl_blink_label(ean, store_id).await?;
+        Ok(json!({
+            "success": success,
+            "blink_seconds": seconds,
+            "server_ms": started.elapsed().as_millis() as u64,
+        }))
     }
 
     async fn store_map(&self, store_id: &str) -> Result<Arc<StoreMap>> {

@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="fi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; background: #fff; color: #222; font-family: system-ui, sans-serif; }
+  #app { max-width: 560px; margin: 0 auto; padding: 8px 12px 16px; }
+  header { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #555; }
+  header .progress { flex: 1; }
+  header button { font-size: 13px; padding: 4px 10px; }
+  .card { display: grid; grid-template-columns: 112px 1fr; gap: 12px; margin: 10px 0; align-items: center; }
+  .photo { width: 112px; height: 112px; border-radius: 10px; background: #f1f3f4; object-fit: contain; }
+  .name { font-size: 18px; font-weight: 600; line-height: 1.25; }
+  .price { font-size: 16px; margin-top: 4px; }
+  .place { font-size: 15px; margin-top: 6px; font-weight: 600; color: #005c2f; }
+  .shelf { font-size: 13px; color: #555; }
+  .collected .name { text-decoration: line-through; color: #888; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .actions button, .nav button { font-size: 16px; padding: 12px 8px; border-radius: 10px; border: 1px solid #c9cfd2; background: #fff; }
+  button.primary { background: #e4002b; border-color: #e4002b; color: #fff; }
+  button.done { background: #00a651; border-color: #00a651; color: #fff; }
+  button:disabled { opacity: 0.45; }
+  .nav { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  #status { min-height: 18px; margin: 6px 0; font-size: 13px; color: #555; }
+  #map { margin-top: 8px; border: 1px solid #e3e6e8; border-radius: 10px; overflow: hidden; }
+  #map svg { display: block; width: 100%; height: auto; }
+  #map .stop { opacity: 0.35; }
+  #map .stop.current { opacity: 1; }
+  #map .stop.current circle { fill: #00a651; r: 3.4; }
+  #empty { padding: 16px; color: #666; font-size: 14px; }
+</style>
+</head>
+<body>
+<div id="app"><div id="empty">Ladataan opasta…</div></div>
+<script>
+  // The in-store guide for a kassi show_store_guide result: the list's
+  // products one at a time in walking order. The map SVG comes in the
+  // result's _meta, which ChatGPT passes to this view but not to the model.
+  let guide = null;   // { listId, storeId, blink, items: [...] }
+  let svg = null;
+  let index = 0;
+  let collected = {};
+  let fullMap = false;
+
+  const openai = () => window.openai || {};
+  const euros = (value) =>
+    value.toLocaleString("fi-FI", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €";
+  const amount = (value) => value.toLocaleString("fi-FI", { maximumFractionDigits: 3 });
+
+  function load(output, meta) {
+    if (!output || !output.stops || !meta || !meta["kassi/svg"]) return false;
+    const items = [];
+    for (const stop of output.stops) {
+      for (const item of stop.items || []) items.push(Object.assign({ stop: stop.stop }, item));
+    }
+    guide = {
+      listId: output.list && output.list.id,
+      storeId: output.store_id,
+      blink: !!output.shelf_labels_blink,
+      items,
+    };
+    svg = meta["kassi/svg"];
+    const saved = openai().widgetState;
+    if (saved) {
+      index = Math.min(saved.index || 0, Math.max(items.length - 1, 0));
+      collected = saved.collected || {};
+    }
+    render();
+    return true;
+  }
+
+  function save() {
+    if (openai().setWidgetState) openai().setWidgetState({ index, collected });
+  }
+
+  function place(location) {
+    if (!location) return "";
+    if (location.aisle) return "Hylly " + location.aisle;
+    const d = location.department;
+    return d ? d.charAt(0) + d.slice(1).toLowerCase() : "";
+  }
+
+  function priceText(item) {
+    const unit = (item.unit || "KPL").toLowerCase();
+    const quantity = item.quantity != null && item.quantity !== 1 ? amount(item.quantity) : "";
+    if (typeof item.price_eur !== "number") return quantity ? quantity + " " + unit : "";
+    return unit === "kpl"
+      ? (quantity ? quantity + " × " : "") + euros(item.price_eur)
+      : (quantity ? quantity + " " + unit + " · " : "") + euros(item.price_eur) + "/" + unit;
+  }
+
+  function el(tag, props, ...children) {
+    const node = document.createElement(tag);
+    Object.assign(node, props || {});
+    node.append(...children.filter((c) => c != null));
+    return node;
+  }
+
+  function render() {
+    const app = document.getElementById("app");
+    app.innerHTML = "";
+    if (!guide.items.length) {
+      app.append(el("div", { id: "empty", textContent: "Listalla ei ole kartalle sijoittuvia tuotteita." }));
+      return;
+    }
+    const item = guide.items[index];
+    const isCollected = !!collected[item.id];
+    const left = guide.items.filter((i) => !collected[i.id]).length;
+
+    const full = el("button", { textContent: "⤢" , title: "Koko näyttö" });
+    full.onclick = () => openai().requestDisplayMode && openai().requestDisplayMode({ mode: "fullscreen" });
+    app.append(el("header", null,
+      el("span", { className: "progress", textContent: `${index + 1} / ${guide.items.length} · pysäkki ${item.stop} · ${left} jäljellä` }),
+      full));
+
+    const photo = el("img", { className: "photo", alt: "", src: item.image_url || "" });
+    photo.onerror = () => { photo.removeAttribute("src"); status("Kuva ei latautunut: " + (item.image_url || "ei osoitetta")); };
+    const shelf = item.location && item.location.shelf;
+    app.append(el("div", { className: "card" + (isCollected ? " collected" : "") },
+      photo,
+      el("div", null,
+        el("div", { className: "name", textContent: item.name }),
+        el("div", { className: "price", textContent: priceText(item) }),
+        el("div", { className: "place", textContent: place(item.location) }),
+        shelf ? el("div", { className: "shelf", textContent: shelf }) : null)));
+
+    const blink = el("button", { className: "primary", textContent: "Vilkuta hintalappua" });
+    blink.disabled = !guide.blink || !item.ean;
+    if (!guide.blink) blink.title = "Kaupassa ei ole sähköisiä hintalappuja";
+    blink.onclick = () => doBlink(item, blink);
+    const check = el("button", { className: isCollected ? "" : "done", textContent: isCollected ? "Palauta" : "Kerätty ✓" });
+    check.onclick = () => doCollect(item, !isCollected, check);
+    app.append(el("div", { className: "actions" }, blink, check));
+
+    const prev = el("button", { textContent: "← Edellinen", disabled: index === 0 });
+    prev.onclick = () => go(index - 1);
+    const next = el("button", { textContent: "Seuraava →", disabled: index === guide.items.length - 1 });
+    next.onclick = () => go(index + 1);
+    app.append(el("div", { className: "nav" }, prev, next));
+
+    app.append(el("div", { id: "status" }));
+
+    const map = el("div", { id: "map", title: "Napauta: koko kartta / lähikuva" });
+    map.innerHTML = svg;
+    map.onclick = () => { fullMap = !fullMap; focusMap(map, item.stop); };
+    app.append(map);
+    focusMap(map, item.stop);
+    notifyHeight();
+  }
+
+  // Highlights the item's stop and zooms the map around it, unless the
+  // whole map was asked for.
+  function focusMap(map, stop) {
+    const root = map.querySelector("svg");
+    if (!root) return;
+    if (!root.dataset.full) root.dataset.full = root.getAttribute("viewBox");
+    let current = null;
+    for (const g of root.querySelectorAll(".stop")) {
+      const on = g.dataset.stop === String(stop);
+      g.classList.toggle("current", on);
+      if (on) current = g;
+    }
+    if (current) root.append(current);  // draw on top
+    if (fullMap || !current) {
+      root.setAttribute("viewBox", root.dataset.full);
+      return;
+    }
+    const c = current.querySelector("circle");
+    const x = +c.getAttribute("cx"), y = +c.getAttribute("cy");
+    const [, , w, h] = root.dataset.full.split(" ").map(Number);
+    const span = Math.min(45, w);
+    const spanY = span * Math.min(h / w, 0.75);
+    root.setAttribute("viewBox", `${(x - span / 2).toFixed(1)} ${(y - spanY / 2).toFixed(1)} ${span} ${spanY.toFixed(1)}`);
+  }
+
+  function go(i) {
+    index = Math.max(0, Math.min(i, guide.items.length - 1));
+    save();
+    render();
+  }
+
+  function status(text) {
+    const s = document.getElementById("status");
+    if (s) s.textContent = text;
+  }
+
+  // callTool answers in a shape that differs between hosts; find the tool's
+  // JSON in it.
+  function toolJson(response) {
+    if (!response) return null;
+    if (response.structuredContent) return response.structuredContent;
+    let text = typeof response === "string" ? response : response.result;
+    if (!text && response.content && response.content[0]) text = response.content[0].text;
+    try { return JSON.parse(text); } catch (_) { return { raw: text || response }; }
+  }
+
+  async function doBlink(item, button) {
+    if (!openai().callTool) return status("callTool ei ole käytettävissä");
+    button.disabled = true;
+    status("Vilkutetaan…");
+    const started = performance.now();
+    try {
+      const response = await openai().callTool("blink_price_tag", { store_id: guide.storeId, ean: item.ean });
+      const ms = Math.round(performance.now() - started);
+      const result = toolJson(response) || {};
+      if (response && response.isError) {
+        status(`Virhe (${ms} ms): ${JSON.stringify(result.raw || result)}`);
+      } else if (result.success) {
+        status(`Vilkkuu ${result.blink_seconds} s · ${ms} ms (palvelin ${result.server_ms} ms)`);
+      } else {
+        status(`Ei onnistunut · ${ms} ms · ${JSON.stringify(result)}`);
+      }
+    } catch (error) {
+      status(`Virhe (${Math.round(performance.now() - started)} ms): ${error && error.message || error}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function doCollect(item, value, button) {
+    if (!openai().callTool) return status("callTool ei ole käytettävissä");
+    button.disabled = true;
+    const started = performance.now();
+    try {
+      const response = await openai().callTool("update_items", {
+        list: guide.listId,
+        updates: [{ item_id: item.id, collected: value }],
+      });
+      if (response && response.isError) throw new Error(JSON.stringify(toolJson(response)));
+      if (value) collected[item.id] = true; else delete collected[item.id];
+      const ms = Math.round(performance.now() - started);
+      if (value && index < guide.items.length - 1) index += 1;
+      save();
+      render();
+      status(`Tallennettu · ${ms} ms`);
+    } catch (error) {
+      button.disabled = false;
+      status("Virhe: " + (error && error.message || error));
+    }
+  }
+
+  function notifyHeight() {
+    if (openai().notifyIntrinsicHeight) openai().notifyIntrinsicHeight(document.body.scrollHeight);
+  }
+
+  function fromGlobals() {
+    const o = openai();
+    return guide || load(o.toolOutput, o.toolResponseMetadata);
+  }
+
+  window.addEventListener("openai:set_globals", fromGlobals);
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!guide && data && data.method === "ui/notifications/tool-result" && data.params) {
+      load(data.params.structuredContent, data.params._meta);
+    }
+  });
+  fromGlobals();
+</script>
+</body>
+</html>

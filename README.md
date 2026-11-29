@@ -280,6 +280,8 @@ each other out.
 | `search_stores`           | Finds stores by name, district, or city                                  |
 | `get_store`               | Shows a store's address, phone, opening hours, and services              |
 | `show_route_map`          | Shows a store's floor plan, with the walking route for a list's products |
+| `show_store_guide`        | Guides you through the store one product at a time, with photo and map  |
+| `blink_price_tag`         | Makes a product's electronic price tag blink on the shelf                |
 
 ## Troubleshooting
 
