@@ -158,7 +158,7 @@ impl Server {
                 let mut result =
                     CallToolResult::success(vec![ContentBlock::text(guide.summary.to_string())]);
                 result.structured_content = Some(guide.summary);
-                result.meta = Some(meta(json!({ "kassi/svg": guide.svg })));
+                result.meta = Some(meta(json!({ "kassi/guide": guide.guide })));
                 result
             }
             Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]),

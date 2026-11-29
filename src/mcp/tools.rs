@@ -274,6 +274,9 @@ pub struct Tools {
 pub struct RouteMap {
     pub summary: Value,
     pub svg: String,
+    /// The route's geometry for views that draw it themselves, when there
+    /// is a list.
+    pub guide: Option<Value>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -714,6 +717,7 @@ impl Tools {
                     "shown_to_user": "The store's floor plan is displayed in the chat.",
                 }),
                 svg: map.svg(&map.route(&[])),
+                guide: None,
             });
         }
         let list = self.resolve(args.list.as_deref()).await?;
@@ -786,6 +790,7 @@ impl Tools {
         Ok(RouteMap {
             summary,
             svg: map.svg(&route),
+            guide: Some(map.guide(&route, &wanted)),
         })
     }
 

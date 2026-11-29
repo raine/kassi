@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Point-of-interest types that the map server marks as where a route
 /// starts and ends.
@@ -53,6 +53,8 @@ pub struct StoreMap {
     shelves: Vec<Vec<Point>>,
     /// Centre of each shelf section by its code.
     sections: HashMap<String, Point>,
+    /// Outline of each shelf section by its code.
+    section_rings: HashMap<String, Vec<Vec<Point>>>,
     entrance: Option<Point>,
     checkout: Option<Point>,
     width: f64,
@@ -102,6 +104,7 @@ impl StoreMap {
             .collect();
         let mut shelves = Vec::new();
         let mut centres: HashMap<String, Vec<Point>> = HashMap::new();
+        let mut section_rings: HashMap<String, Vec<Vec<Point>>> = HashMap::new();
         for feature in features(sections) {
             for ring in rings(&feature["geometry"], &origin) {
                 if let Some(name) = feature["properties"]["name"].as_str() {
@@ -109,6 +112,10 @@ impl StoreMap {
                         .entry(name.to_owned())
                         .or_default()
                         .push(centre(&ring));
+                    section_rings
+                        .entry(name.to_owned())
+                        .or_default()
+                        .push(ring.clone());
                 }
                 shelves.push(ring);
             }
@@ -126,6 +133,7 @@ impl StoreMap {
             departments,
             shelves,
             sections,
+            section_rings,
             entrance: match store_id {
                 PRISMA_KAARI => poi("id", KAARI_GROCERY_ENTRANCE),
                 _ => None,
@@ -222,18 +230,7 @@ impl StoreMap {
             x = -PAD,
             y = -PAD
         );
-        for area in &self.departments {
-            let _ = write!(
-                svg,
-                r##"<path d="{}" fill="#f1f3f4" stroke="#b0b7bb" stroke-width="0.3"/>"##,
-                path(&area.rings)
-            );
-        }
-        let _ = write!(
-            svg,
-            r##"<path d="{}" fill="#d5dadd"/>"##,
-            path(&self.shelves)
-        );
+        svg.push_str(&self.plan());
         for area in &self.departments {
             let Some(at) = area.rings.first().map(|ring| centre(ring)) else {
                 continue;
@@ -280,7 +277,7 @@ impl StoreMap {
         for (i, stop) in route.stops.iter().enumerate() {
             let _ = write!(
                 svg,
-                r##"<g class="stop" data-stop="{n}"><circle cx="{x:.1}" cy="{y:.1}" r="2.4" fill="#e4002b" stroke="#ffffff" stroke-width="0.5"/><text x="{x:.1}" y="{ty:.1}" font-size="2.8" font-weight="bold" fill="#ffffff" text-anchor="middle">{n}</text></g>"##,
+                r##"<circle cx="{x:.1}" cy="{y:.1}" r="2.4" fill="#e4002b" stroke="#ffffff" stroke-width="0.5"/><text x="{x:.1}" y="{ty:.1}" font-size="2.8" font-weight="bold" fill="#ffffff" text-anchor="middle">{n}</text>"##,
                 x = stop.point.x,
                 y = stop.point.y,
                 ty = stop.point.y + 1.0,
@@ -289,6 +286,69 @@ impl StoreMap {
         }
         svg.push_str("</svg>");
         svg
+    }
+}
+
+impl StoreMap {
+    /// The bare floor plan, departments and shelves, as SVG elements in
+    /// metres without an enclosing `<svg>`.
+    fn plan(&self) -> String {
+        let mut svg = String::new();
+        for area in &self.departments {
+            let _ = write!(
+                svg,
+                r##"<path d="{}" fill="#f1f3f4" stroke="#b0b7bb" stroke-width="0.3"/>"##,
+                path(&area.rings)
+            );
+        }
+        let _ = write!(
+            svg,
+            r##"<path d="{}" fill="#d5dadd"/>"##,
+            path(&self.shelves)
+        );
+        svg
+    }
+
+    /// What a view needs to draw a route stop by stop itself: the floor
+    /// plan, department labels, the entrance and checkout, and for each
+    /// stop its point and the outline of the shelf sections it covers, all
+    /// in metres.
+    pub fn guide(&self, route: &Route, wanted: &[Wanted]) -> Value {
+        let xy = |p: Point| json!([(p.x * 10.0).round() / 10.0, (p.y * 10.0).round() / 10.0]);
+        let start = self.entrance.unwrap_or(Point { x: 0.0, y: 0.0 });
+        let stops: Vec<Value> = route
+            .stops
+            .iter()
+            .map(|stop| {
+                let rings: Vec<Vec<Point>> = wanted
+                    .iter()
+                    .filter(|w| w.names.iter().any(|n| stop.names.contains(n)))
+                    .flat_map(|w| &w.sections)
+                    .filter_map(|code| self.section_rings.get(code.trim()))
+                    .flatten()
+                    .cloned()
+                    .collect();
+                json!({ "point": xy(stop.point), "shelf": path(&rings) })
+            })
+            .collect();
+        let labels: Vec<Value> = self
+            .departments
+            .iter()
+            .filter(|area| !area.name.is_empty())
+            .filter_map(|area| {
+                let at = centre(area.rings.first()?);
+                Some(json!({ "name": area.name, "at": xy(at) }))
+            })
+            .collect();
+        json!({
+            "plan": self.plan(),
+            "width": self.width,
+            "height": self.height,
+            "entrance": xy(start),
+            "checkout": xy(self.checkout.unwrap_or(start)),
+            "labels": labels,
+            "stops": stops,
+        })
     }
 }
 
@@ -555,6 +615,23 @@ mod tests {
         );
         let svg = map.svg(&route);
         std::fs::write(dir.join("route.svg"), &svg).unwrap();
+    }
+
+    #[test]
+    fn guide_outlines_each_stops_shelf() {
+        let map = map();
+        let wanted = [wanted("maito", "A1"), wanted("kahvi", "C1")];
+        let guide = map.guide(&map.route(&wanted), &wanted);
+        let stops = guide["stops"].as_array().unwrap();
+        assert_eq!(stops.len(), 2);
+        assert!(
+            stops
+                .iter()
+                .all(|s| s["shelf"].as_str().unwrap().starts_with('M'))
+        );
+        assert_ne!(stops[0]["shelf"], stops[1]["shelf"]);
+        assert!(guide["plan"].as_str().unwrap().contains("<path"));
+        assert_eq!(guide["labels"][0]["name"], "PÄIVITTÄISTAVARA");
     }
 
     #[test]
