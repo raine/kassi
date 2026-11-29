@@ -692,17 +692,45 @@ impl Api {
     /// Makes the product's electronic shelf label blink in the store, as the
     /// app's locate button does. Returns whether it worked and for how many
     /// seconds the label blinks.
+    ///
+    /// The server gates this behind a feature flag: the request must carry an
+    /// `x-esl-blink` header whose value the app reads from Firebase Remote
+    /// Config (`allowedDevModeKey`) and the server checks. Without the current
+    /// value it answers "Feature flag is not enabled". The value is taken from
+    /// `KASSI_ESL_KEY`; the header is omitted when that is unset, which fails
+    /// the same way until a value is supplied.
     pub async fn esl_blink_label(&self, ean: &str, store_id: &str) -> Result<(bool, i64)> {
-        let result: Value = self
-            .optional_field(
-                "mutation ($ean: String!, $storeId: String!) {
+        let body = json!({
+            "query": "mutation ($ean: String!, $storeId: String!) {
   eslBlinkLabel(ean: $ean, storeId: $storeId) { success durationSeconds }
 }",
-                json!({ "ean": ean, "storeId": store_id }),
-                "eslBlinkLabel",
-                Access::Public,
-            )
-            .await?
+            "variables": { "ean": ean, "storeId": store_id },
+        });
+        let mut request = self
+            .http
+            .post(GRAPHQL_URL)
+            .header("x-api-key", PUBLIC_API_KEY);
+        if let Ok(key) = std::env::var("KASSI_ESL_KEY")
+            && !key.is_empty()
+        {
+            request = request.header("x-esl-blink", key);
+        }
+        let response = request
+            .json(&body)
+            .send()
+            .await
+            .context("calling eslBlinkLabel")?;
+        let text = response.text().await.unwrap_or_default();
+        let parsed: GraphqlResponse =
+            serde_json::from_str(&text).context("eslBlinkLabel: unexpected response")?;
+        if !parsed.errors.is_empty() {
+            let messages: Vec<_> = parsed.errors.iter().map(|e| e.message.as_str()).collect();
+            bail!("API error: {}", messages.join("; "));
+        }
+        let result = parsed
+            .data
+            .map(|mut data| data["eslBlinkLabel"].take())
+            .filter(|value| !value.is_null())
             .context("no eslBlinkLabel result")?;
         Ok((
             result["success"].as_bool().unwrap_or(false),
