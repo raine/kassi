@@ -719,11 +719,19 @@ impl Tools {
             })
             .collect();
         let route = map.route(&wanted);
-        let location_of = |name: &str| {
-            open.iter()
-                .find(|item| item.name.as_deref() == Some(name))
-                .map(|item| item_view(item)["location"].clone())
-                .filter(|location| !location.is_null())
+        let stop_item = |name: &String| {
+            let view = open
+                .iter()
+                .find(|item| item.name.as_ref() == Some(name))
+                .map(|item| item_view(item))
+                .unwrap_or_default();
+            json!({
+                "name": name,
+                "quantity": view["quantity"],
+                "unit": view["unit"],
+                "price_eur": view["price_eur"],
+                "location": view["location"],
+            })
         };
         let stops: Vec<Value> = route
             .stops
@@ -732,8 +740,7 @@ impl Tools {
             .map(|(i, stop)| {
                 prune(json!({
                     "stop": i + 1,
-                    "items": stop.names,
-                    "location": location_of(&stop.names[0]),
+                    "items": stop.names.iter().map(stop_item).collect::<Vec<_>>(),
                     "walk_metres": stop.metres_from_previous.round(),
                 }))
             })

@@ -8,9 +8,13 @@
   #map { width: 100%; overflow: auto; touch-action: pan-x pan-y pinch-zoom; }
   #map svg { display: block; width: 100%; height: auto; }
   #stops { margin: 8px 12px 12px; padding: 0; list-style: none; font-size: 14px; color: #222; }
-  #stops li { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; }
+  #stops > li { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; }
   #stops b { flex: none; width: 20px; height: 20px; border-radius: 50%; background: #e4002b;
              color: #fff; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
+  #stops ul { margin: 0; padding: 0; list-style: none; flex: 1; min-width: 0; }
+  #stops ul li { display: grid; grid-template-columns: 1fr auto; column-gap: 8px; padding: 1px 0 4px; }
+  .price { white-space: nowrap; text-align: right; }
+  #stops ul li.place { display: block; padding: 2px 0 1px; font-size: 12px; font-weight: 600; color: #005c2f; }
   #empty { padding: 16px; color: #666; font-size: 14px; }
 </style>
 </head>
@@ -30,15 +34,63 @@
       const li = document.createElement("li");
       const n = document.createElement("b");
       n.textContent = stop.stop;
-      const text = document.createElement("span");
-      text.textContent = stop.items.join(", ");
-      li.append(n, text);
+      const items = document.createElement("ul");
+      let previous = null;
+      for (const item of stop.items || []) {
+        const at = place(item.location);
+        if (at && at !== previous) {
+          const header = document.createElement("li");
+          header.className = "place";
+          header.textContent = at;
+          items.append(header);
+        }
+        items.append(itemRow(item));
+        previous = at;
+      }
+      li.append(n, items);
       list.append(li);
     }
     if (window.openai && window.openai.notifyIntrinsicHeight) {
       window.openai.notifyIntrinsicHeight(document.body.scrollHeight);
     }
     return true;
+  }
+
+  const euros = (value) =>
+    value.toLocaleString("fi-FI", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €";
+  const amount = (value) => value.toLocaleString("fi-FI", { maximumFractionDigits: 3 });
+
+  function span(className, text) {
+    const el = document.createElement("span");
+    el.className = className;
+    el.textContent = text;
+    return el;
+  }
+
+  // Where a product sits: its shelf number, else its department.
+  function place(location) {
+    if (!location) return null;
+    if (location.aisle) return "Hylly " + location.aisle;
+    const department = location.department;
+    return department ? department.charAt(0) + department.slice(1).toLowerCase() : null;
+  }
+
+  // A product's name and what it costs. Prices are per piece, or per kilo or
+  // litre for products sold by weight or volume.
+  function itemRow(item) {
+    const li = document.createElement("li");
+    const unit = (item.unit || "KPL").toLowerCase();
+    const quantity = item.quantity != null && item.quantity !== 1 ? amount(item.quantity) : "";
+    let price = "";
+    if (typeof item.price_eur === "number") {
+      price = unit === "kpl"
+        ? (quantity ? quantity + " × " : "") + euros(item.price_eur)
+        : (quantity ? quantity + " " + unit + " · " : "") + euros(item.price_eur) + "/" + unit;
+    } else if (quantity) {
+      price = quantity + " " + unit;
+    }
+    li.append(span("name", item.name), span("price", price));
+    return li;
   }
 
   function fromGlobals() {
