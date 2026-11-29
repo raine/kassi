@@ -207,31 +207,35 @@
     svgEl("rect", { x: -50, y: -50, width: geo.width + 100, height: geo.height + 100, fill: "#fff" }, g);
     const plan = svgEl("g", {}, g);
     plan.innerHTML = geo.plan;
+    // Department names sit between the floor plan and the route, so the
+    // route is never hidden under them.
+    const names = svgEl("g", {}, svg);
+    const route = svgEl("g", { transform: g.getAttribute("transform") }, svg);
 
     const walked = [points[0]];
     for (let k = 1; k < n; k++) walked.push(...legPoints(points[k - 1], points[k]).slice(1));
     const ahead = [to];
     for (let k = n + 1; k < points.length; k++) ahead.push(...legPoints(points[k - 1], points[k]).slice(1));
-    const line = (pts, attrs) => svgEl("path", Object.assign({ d: pathD(pts), fill: "none", "stroke-linejoin": "round", "stroke-linecap": "round" }, attrs), g);
+    const line = (pts, attrs) => svgEl("path", Object.assign({ d: pathD(pts), fill: "none", "stroke-linejoin": "round", "stroke-linecap": "round" }, attrs), route);
     line(walked, { stroke: "#9aa3a8", "stroke-width": 3 * px, "stroke-dasharray": `${2 * px} ${4 * px}` });
     line(ahead, { stroke: "#00a651", "stroke-opacity": 0.35, "stroke-width": 3 * px });
     line(leg, { stroke: "#00a651", "stroke-width": 6 * px });
 
     if (shelf) {
-      svgEl("path", { d: shelf, fill: "#e4002b", stroke: "#e4002b", "stroke-width": 1.5 * px }, g);
+      svgEl("path", { d: shelf, fill: "#e4002b", stroke: "#e4002b", "stroke-width": 1.5 * px }, route);
       const b = bbox(shelfPts, 1.2);
       svgEl("rect", { x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1], rx: 4 * px, fill: "none",
-                      stroke: "#e4002b", "stroke-width": 3 * px, class: "pulse" }, g);
+                      stroke: "#e4002b", "stroke-width": 3 * px, class: "pulse" }, route);
     }
 
     // Text and markers are placed in turned positions but drawn upright.
-    const label = (p, text, size, attrs) => {
+    const label = (p, text, size, attrs, parent) => {
       const q = rot(p);
       const t = svgEl("text", Object.assign({ x: q[0], y: q[1], "font-size": size * px, "text-anchor": "middle",
-        "paint-order": "stroke", stroke: "#fff", "stroke-width": 3 * px, "stroke-linejoin": "round" }, attrs || {}), svg);
+        "paint-order": "stroke", stroke: "#fff", "stroke-width": 3 * px, "stroke-linejoin": "round" }, attrs || {}), parent || svg);
       t.textContent = text;
     };
-    for (const l of geo.labels) label(l.at, l.name.charAt(0) + l.name.slice(1).toLowerCase(), fullMap ? 8 : 11, { fill: "#6b767c" });
+    for (const l of geo.labels) label(l.at, l.name.charAt(0) + l.name.slice(1).toLowerCase(), fullMap ? 8 : 11, { fill: "#6b767c" }, names);
     const you = rot(from);
     svgEl("circle", { cx: you[0], cy: you[1], r: 7 * px, fill: "#1a73e8", stroke: "#fff", "stroke-width": 2.5 * px }, svg);
     label(from, n === 1 ? "Sisäänkäynti" : "Edellinen", 11, { fill: "#1a73e8", "font-weight": 700, dy: 20 * px });

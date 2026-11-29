@@ -231,19 +231,13 @@ impl StoreMap {
             y = -PAD
         );
         svg.push_str(&self.plan());
-        for area in &self.departments {
-            let Some(at) = area.rings.first().map(|ring| centre(ring)) else {
-                continue;
-            };
-            if area.name.is_empty() {
-                continue;
-            }
+        for (name, at) in self.labels() {
             let _ = write!(
                 svg,
                 r##"<text x="{:.1}" y="{:.1}" font-size="2.6" fill="#7a8489" text-anchor="middle">{}</text>"##,
                 at.x,
                 at.y,
-                escape(&area.name)
+                escape(name)
             );
         }
 
@@ -290,6 +284,31 @@ impl StoreMap {
 }
 
 impl StoreMap {
+    /// Where to name each department: once, in the middle of its largest
+    /// area. A department can be split into several areas, some as small as
+    /// an entrance lobby.
+    fn labels(&self) -> Vec<(&str, Point)> {
+        let mut largest: Vec<(&str, f64, Point)> = Vec::new();
+        for area in &self.departments {
+            let Some(ring) = area.rings.first() else {
+                continue;
+            };
+            if area.name.is_empty() {
+                continue;
+            }
+            let (size, at) = area_and_centroid(ring);
+            match largest.iter_mut().find(|(name, ..)| *name == area.name) {
+                Some(entry) if entry.1 < size => *entry = (&area.name, size, at),
+                Some(_) => {}
+                None => largest.push((&area.name, size, at)),
+            }
+        }
+        largest
+            .into_iter()
+            .map(|(name, _, at)| (name, at))
+            .collect()
+    }
+
     /// The bare floor plan, departments and shelves, as SVG elements in
     /// metres without an enclosing `<svg>`.
     fn plan(&self) -> String {
@@ -332,13 +351,9 @@ impl StoreMap {
             })
             .collect();
         let labels: Vec<Value> = self
-            .departments
-            .iter()
-            .filter(|area| !area.name.is_empty())
-            .filter_map(|area| {
-                let at = centre(area.rings.first()?);
-                Some(json!({ "name": area.name, "at": xy(at) }))
-            })
+            .labels()
+            .into_iter()
+            .map(|(name, at)| json!({ "name": name, "at": xy(at) }))
             .collect();
         json!({
             "plan": self.plan(),
@@ -426,6 +441,26 @@ fn centre(points: &[Point]) -> Point {
         x: points.iter().map(|p| p.x).sum::<f64>() / n,
         y: points.iter().map(|p| p.y).sum::<f64>() / n,
     }
+}
+
+/// A ring's area and the centre of that area, which unlike the average of
+/// its corners does not drift towards wherever the outline is detailed.
+fn area_and_centroid(ring: &[Point]) -> (f64, Point) {
+    let (mut twice_area, mut cx, mut cy) = (0.0, 0.0, 0.0);
+    for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        let cross = a.x * b.y - b.x * a.y;
+        twice_area += cross;
+        cx += (a.x + b.x) * cross;
+        cy += (a.y + b.y) * cross;
+    }
+    if twice_area.abs() < f64::EPSILON {
+        return (0.0, centre(ring));
+    }
+    let at = Point {
+        x: cx / (3.0 * twice_area),
+        y: cy / (3.0 * twice_area),
+    };
+    (twice_area.abs() / 2.0, at)
 }
 
 fn path(rings: &[Vec<Point>]) -> String {
@@ -615,6 +650,24 @@ mod tests {
         );
         let svg = map.svg(&route);
         std::fs::write(dir.join("route.svg"), &svg).unwrap();
+    }
+
+    #[test]
+    fn departments_are_named_once_in_their_largest_area() {
+        let departments = json!({ "features": [
+            { "properties": { "name": "RUOKA" },
+              "geometry": { "type": "Polygon", "coordinates": square(25.0, 62.0, 0.0001) } },
+            { "properties": { "name": "RUOKA" },
+              "geometry": { "type": "Polygon", "coordinates": square(25.001, 62.0, 0.001) } },
+        ]});
+        let none = json!({ "features": [] });
+        let map = StoreMap::from_layers("other", &departments, &none, &none).unwrap();
+        let labels = map.labels();
+        assert_eq!(labels.len(), 1);
+        let big = map.departments[1].rings[0].clone();
+        let (_, middle) = area_and_centroid(&big);
+        assert!(labels[0].1.walk(middle) < 0.01, "{:?}", labels[0].1);
+        assert!(middle.x > 50.0, "label sits in the big area: {middle:?}");
     }
 
     #[test]
