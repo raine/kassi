@@ -26,6 +26,10 @@ const STORE_MAP_KEY: &str = "U2FsdGVkX19gB2t7Y60b9qjh4pr6bmBf7a8aNb16tRU=";
 pub const GRAPHQL_URL: &str = "https://api.s-ostoslista.fi/graphql";
 /// The anonymous API key embedded in the S-ostoslista app.
 const PUBLIC_API_KEY: &str = "da2-ivqewtjq3re3nnctbhouukg37m";
+/// The shared `x-esl-blink` value that unlocks label blinking, as the app
+/// reads it from Firebase Remote Config. The server can rotate it, so
+/// `KASSI_ESL_KEY` overrides it without a new release.
+const ESL_BLINK_KEY: &str = "sos666";
 /// Base of the links the app opens to join a shared list.
 pub const SHARE_URL: &str = "https://s-ostoslista.fi/liity/";
 
@@ -696,9 +700,9 @@ impl Api {
     /// The server gates this behind a feature flag: the request must carry an
     /// `x-esl-blink` header whose value the app reads from Firebase Remote
     /// Config (`allowedDevModeKey`) and the server checks. Without the current
-    /// value it answers "Feature flag is not enabled". The value is taken from
-    /// `KASSI_ESL_KEY`; the header is omitted when that is unset, which fails
-    /// the same way until a value is supplied.
+    /// value it answers "Feature flag is not enabled". The request carries the
+    /// built-in `ESL_BLINK_KEY`, or `KASSI_ESL_KEY` when that is set, so the
+    /// value can be updated without a new release if the server rotates it.
     pub async fn esl_blink_label(&self, ean: &str, store_id: &str) -> Result<(bool, i64)> {
         let body = json!({
             "query": "mutation ($ean: String!, $storeId: String!) {
@@ -706,15 +710,15 @@ impl Api {
 }",
             "variables": { "ean": ean, "storeId": store_id },
         });
-        let mut request = self
+        let key = std::env::var("KASSI_ESL_KEY")
+            .ok()
+            .filter(|key| !key.is_empty())
+            .unwrap_or_else(|| ESL_BLINK_KEY.to_owned());
+        let request = self
             .http
             .post(GRAPHQL_URL)
-            .header("x-api-key", PUBLIC_API_KEY);
-        if let Ok(key) = std::env::var("KASSI_ESL_KEY")
-            && !key.is_empty()
-        {
-            request = request.header("x-esl-blink", key);
-        }
+            .header("x-api-key", PUBLIC_API_KEY)
+            .header("x-esl-blink", key);
         let response = request
             .json(&body)
             .send()
